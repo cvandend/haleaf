@@ -1,0 +1,28 @@
+name: Bug
+description: Something does not work
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: HALeaf and Home Assistant version
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Light model and firmware
+      placeholder: NL71K2, 5.2.59
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Remove your token if it shows up.
+      render: text

@@ -1,0 +1,10 @@
+{
+  "entity": {
+    "button": { "next_scene": { "default": "mdi:skip-next" } },
+    "light": { "light": { "default": "mdi:string-lights" } },
+    "select": {
+      "loop": { "default": "mdi:repeat", "state": { "off": "mdi:repeat-off" } },
+      "scene": { "default": "mdi:palette" }
+    }
+  }
+}

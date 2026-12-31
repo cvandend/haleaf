@@ -1,0 +1,93 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add lights",
+        "description": "Address and token are taken from the Nanoleaf integration.",
+        "data": {
+          "device": "Device"
+        }
+      },
+      "added": {
+        "title": "Already added",
+        "description": "All devices of the Nanoleaf integration are in HALeaf: {devices}.",
+        "menu_options": {
+          "manual": "Add another device by address and token"
+        }
+      },
+      "manual": {
+        "title": "Connect to the lights",
+        "description": "To create a token: open the device settings in the Nanoleaf app, tap **Connect to API**, leave the token empty and submit within 30 seconds.",
+        "data": {
+          "host": "IP address",
+          "port": "Port",
+          "token": "Token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No answer from the lights.",
+      "invalid_auth": "Token refused.",
+      "not_pairing": "No token received. Tap Connect to API in the Nanoleaf app and submit within 30 seconds."
+    },
+    "abort": {
+      "already_configured": "Already added.",
+      "reauth_successful": "Token updated.",
+      "reconfigure_successful": "Connection updated.",
+      "wrong_device": "This address belongs to another device."
+    }
+  },
+  "config_subentries": {
+    "loop": {
+      "entry_type": "Loop"
+    }
+  },
+  "entity": {
+    "button": {
+      "next_scene": {
+        "name": "Next scene"
+      }
+    },
+    "select": {
+      "scene": {
+        "name": "Scene"
+      },
+      "loop": {
+        "name": "Loop",
+        "state": {
+          "off": "Off"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "No answer from the lights."
+    },
+    "invalid_auth": {
+      "message": "Token refused."
+    },
+    "name_in_use": {
+      "message": "Name already in use."
+    },
+    "no_scenes": {
+      "message": "None of these scenes are on the lights."
+    },
+    "rejected": {
+      "message": "The lights refused the command."
+    },
+    "unknown_loop": {
+      "message": "Loop {loop} does not exist."
+    },
+    "unknown_scene": {
+      "message": "Scene {scene} is not on the lights."
+    }
+  },
+  "selector": {
+    "device": {
+      "options": {
+        "manual": "Enter address and token"
+      }
+    }
+  }
+}

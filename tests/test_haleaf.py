@@ -1,0 +1,308 @@
+"""Setup, scenes and loops."""
+
+from dataclasses import replace
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import State as HAState
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache,
+)
+
+from custom_components.haleaf.api import RANDOM_PLUGIN, Scene, variants
+
+SCENE = "select.strings_scenes_scene"
+LOOP = "select.strings_scenes_loop"
+LIGHT = "light.strings_scenes"
+COMMUNITY = Scene("Fire", "not-on-device", False, ("FF3700",))
+
+
+async def pick(hass, entity, option):
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": entity, "option": option},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+
+async def forward(hass, freezer, seconds):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def command(client, kind, **data):
+    await client.send_json_auto_id(
+        {"type": f"haleaf/{kind}", "entity_id": SCENE, **data}
+    )
+    return await client.receive_json()
+
+
+async def add_loop(hass, ws, name="Mix", scenes=("B", "C"), seconds=60, **extra):
+    client = await ws(hass)
+    with patch(
+        "custom_components.haleaf.websocket.CommunityClient.download",
+        return_value=COMMUNITY,
+    ) as download:
+        reply = await command(
+            client,
+            "loop/save",
+            name=name,
+            scenes=[s if isinstance(s, dict) else {"name": s} for s in scenes],
+            seconds=seconds,
+            shuffle=False,
+            **extra,
+        )
+    await hass.async_block_till_done()
+    return reply, download
+
+
+async def test_entities(hass, entry):
+    assert hass.states.get(SCENE).state == "A"
+    assert hass.states.get(SCENE).attributes["scenes"][0]["palette"] == ["FF0000"]
+    assert hass.states.get(LOOP).state == "off"
+    assert hass.states.get(LIGHT).attributes["brightness"] == 51
+
+
+async def test_pick_scene_turns_on(hass, entry, device):
+    device.now = replace(device.now, on=False)
+    await entry.runtime_data.async_refresh()
+    await pick(hass, SCENE, "B")
+    assert device.log == [("select", "B"), ("state", {"on": True})]
+    assert hass.states.get(LIGHT).state == "on"
+
+
+async def test_light(hass, entry, device):
+    async def on(**data):
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": LIGHT, **data}, blocking=True
+        )
+
+    await on(brightness_pct=50)
+    assert device.now.brightness == 50
+    await on(effect="C")
+    assert hass.states.get(SCENE).state == "C"
+    await on(hs_color=[120, 100])
+    assert hass.states.get(SCENE).state == "unknown"
+    assert hass.states.get(SCENE).attributes["playing"] is None
+
+
+async def test_loop_runs_mixed_scenes(hass, entry, device, hass_ws_client, freezer):
+    reply, download = await add_loop(
+        hass, hass_ws_client, scenes=["B", {"name": "Fire", "key": "k"}]
+    )
+    assert reply["success"], reply
+    download.assert_called_once()
+    await pick(hass, LOOP, "Mix")
+    assert hass.states.get(SCENE).state == "B"
+    await forward(hass, freezer, 61)
+    # The unknown motion is replaced by one the device has.
+    assert device.log[-1] == ("display", "Fire")
+    assert hass.states.get(SCENE).attributes["playing"] == "Fire"
+    for _ in range(3):
+        await forward(hass, freezer, 16)
+    assert hass.states.get(LOOP).state == "Mix"
+    await forward(hass, freezer, 16)
+    assert hass.states.get(SCENE).state == "B"
+
+
+async def test_loop_stops_when_scene_is_picked(
+    hass, entry, device, hass_ws_client, freezer
+):
+    await add_loop(hass, hass_ws_client)
+    await pick(hass, LOOP, "Mix")
+    await pick(hass, SCENE, "A")
+    assert hass.states.get(LOOP).state == "off"
+    # The same from the Nanoleaf app.
+    await pick(hass, LOOP, "Mix")
+    device.now = replace(device.now, selected="A")
+    await forward(hass, freezer, 16)
+    assert hass.states.get(LOOP).state == "off"
+    await forward(hass, freezer, 120)
+    assert hass.states.get(SCENE).state == "A"
+
+
+async def test_loop_waits_while_off_and_survives_outage(
+    hass, entry, device, hass_ws_client, freezer
+):
+    await add_loop(hass, hass_ws_client)
+    await pick(hass, LOOP, "Mix")
+    device.now = replace(device.now, on=False)
+    await forward(hass, freezer, 16)
+    calls = len(device.log)
+    await forward(hass, freezer, 200)
+    assert len(device.log) == calls
+    device.now = replace(device.now, on=True)
+    await forward(hass, freezer, 16)
+    assert hass.states.get(LOOP).state == "Mix"
+
+    device.online = False
+    await forward(hass, freezer, 16)
+    assert hass.states.get(SCENE).state == "unavailable"
+    await forward(hass, freezer, 100)
+    # After a power cut the device starts with a scene of its own.
+    device.online = True
+    device.now = replace(device.now, selected="A")
+    await forward(hass, freezer, 16)
+    assert hass.states.get(LOOP).state == "Mix"
+    assert hass.states.get(SCENE).state in ("B", "C")
+
+
+async def test_loop_edit_and_delete(hass, entry, device, hass_ws_client, freezer):
+    await add_loop(hass, hass_ws_client, scenes=[{"name": "Fire", "key": "k"}, "B"])
+    await pick(hass, LOOP, "Mix")
+    loop_id = hass.states.get(LOOP).attributes["loops"][0]["id"]
+    reply, download = await add_loop(
+        hass,
+        hass_ws_client,
+        name="Mix 2",
+        scenes=["C", {"name": "Fire", "key": "k"}],
+        seconds=10,
+        loop_id=loop_id,
+    )
+    assert reply["success"], reply
+    download.assert_not_called()
+    assert hass.states.get(LOOP).state == "Mix 2"
+    await forward(hass, freezer, 11)
+    assert hass.states.get(SCENE).state == "C"
+    assert not (await add_loop(hass, hass_ws_client, name="Mix 2"))[0]["success"]
+    assert not (await add_loop(hass, hass_ws_client, name="Off"))[0]["success"]
+    client = await hass_ws_client(hass)
+    assert (await command(client, "loop/delete", loop_id=loop_id))["success"]
+    await hass.async_block_till_done()
+    assert hass.states.get(LOOP).state == "off"
+    assert hass.states.get(LOOP).attributes["loops"] == []
+
+
+async def test_community_play_and_save(hass, entry, device, hass_ws_client):
+    client = await hass_ws_client(hass)
+    odd = Scene("A", RANDOM_PLUGIN, False, ("00FF00",), ({"name": "x", "value": 9999},))
+    with patch(
+        "custom_components.haleaf.websocket.CommunityClient.download", return_value=odd
+    ):
+        assert (await command(client, "community/play", key="k", name="A"))["success"]
+        assert hass.states.get(SCENE).state == "unknown"
+        assert hass.states.get(SCENE).attributes["playing"] == "A"
+        assert (await command(client, "community/save", key="k", name="A"))[
+            "result"
+        ] == {"name": "A 2"}
+    assert "A 2" in hass.states.get(SCENE).attributes["options"]
+
+
+async def test_next_without_loop(hass, entry, device):
+    button = {"entity_id": "button.strings_scenes_next_scene"}
+    for expected in ("B", "C", "A"):
+        await hass.services.async_call("button", "press", button, blocking=True)
+        assert hass.states.get(SCENE).state == expected
+
+
+async def test_unknown_loop(hass, entry):
+    with pytest.raises(ServiceValidationError):
+        await entry.runtime_data.async_start_loop("nope")
+
+
+async def test_loop_resumes_after_restart(hass, device, freezer):
+    mock_restore_cache(hass, [HAState(LOOP, "Mix")])
+    config = MockConfigEntry(
+        domain="haleaf",
+        unique_id="S1",
+        data={"host": "1.2.3.4", "port": 16021, "token": "t"},
+        subentries_data=[
+            {
+                "data": {
+                    "scenes": [{"name": "C"}],
+                    "seconds": 60,
+                    "shuffle": True,
+                },
+                "subentry_type": "loop",
+                "title": "Mix",
+                "unique_id": None,
+            }
+        ],
+    )
+    config.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(LOOP).state == "Mix"
+    assert device.log == []
+    await forward(hass, freezer, 61)
+    assert hass.states.get(SCENE).state == "C"
+    assert await hass.config_entries.async_unload(config.entry_id)
+
+
+async def test_flow_takes_over_nanoleaf_entry(hass, device):
+    source = MockConfigEntry(
+        domain="nanoleaf", title="Strings", data={"host": "1.2.3.4", "token": "abc"}
+    )
+    source.add_to_hass(hass)
+    flow = await hass.config_entries.flow.async_init(
+        "haleaf", context={"source": "user"}
+    )
+    assert flow["step_id"] == "user"
+    done = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"device": source.entry_id}
+    )
+    assert done["type"] == "create_entry"
+    assert done["data"]["token"] == "abc"
+    await hass.async_block_till_done()
+    entry = done["result"]
+    hass.config_entries.async_update_entry(
+        source, data={"host": "1.2.3.5", "token": "new"}
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert (entry.data["host"], entry.data["token"]) == ("1.2.3.5", "new")
+    assert entry.state is ConfigEntryState.LOADED
+
+    # Nothing left to add: say so instead of asking for an address and token.
+    flow = await hass.config_entries.flow.async_init(
+        "haleaf", context={"source": "user"}
+    )
+    assert (flow["type"], flow["step_id"]) == ("menu", "added")
+    assert flow["description_placeholders"] == {"devices": "Strings"}
+    flow = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"next_step_id": "manual"}
+    )
+    assert flow["step_id"] == "manual"
+
+
+async def test_flow_manual_pairs_without_token(hass, device):
+    flow = await hass.config_entries.flow.async_init(
+        "haleaf", context={"source": "user"}
+    )
+    assert flow["step_id"] == "manual"
+    device.online = False
+    flow = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"host": "1.2.3.4", "port": 16021}
+    )
+    assert flow["errors"] == {"base": "cannot_connect"}
+    device.online = True
+    done = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"host": "1.2.3.4", "port": 16021}
+    )
+    assert done["type"] == "create_entry"
+    assert done["data"]["token"] == "paired"
+
+
+def test_variants_keep_the_motion():
+    options = (
+        {"name": "mainColorProb", "value": 67.99},
+        {"name": "loop", "value": 1},
+        {"name": "scale", "value": 2.93},
+    )
+    exact, plain, random = variants(
+        Scene("X", "own", True, ("FF0000",), options), {"own"}
+    )
+    assert [o["value"] for o in exact.options] == [68, True, 2.93]
+    assert exact.options[1]["value"] is True
+    assert (exact.plugin, exact.rhythm) == (plain.plugin, plain.rhythm) == ("own", True)
+    assert plain.options == ()
+    assert (random.plugin, random.rhythm) == (RANDOM_PLUGIN, False)
+    assert variants(Scene("X", "other"), {"own"})[0].plugin == RANDOM_PLUGIN
