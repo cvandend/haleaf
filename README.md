@@ -52,7 +52,7 @@ entity: select.<device>_scene
 community: true   # optional, false hides community scenes
 ```
 
-The integration loads the card itself; no dashboard resource needed. Reload the browser once after installing.
+The integration registers the card as a dashboard resource. With resources in YAML mode it is loaded as an extra module instead. After installing, reload the browser; in the companion app, close and reopen the app.
 
 - **My Scenes**: scenes stored on the lights.
 - **Community**: Nanoleaf's featured and community scenes, by downloads. Tap to play, `+` to store on the lights.

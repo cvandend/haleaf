@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -20,18 +22,63 @@ from .coordinator import HALeafConfigEntry, HALeafCoordinator
 from .websocket import async_register_commands
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+CARD_URL = f"{FRONTEND_URL}/haleaf-card.js"
+_CARD_LOCK = asyncio.Lock()
 PLATFORMS = [Platform.BUTTON, Platform.LIGHT, Platform.SELECT]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Serve the dashboard card and register its commands."""
-    integration = await async_get_integration(hass, DOMAIN)
+    """Serve the card file and register its commands."""
     await hass.http.async_register_static_paths(
         [StaticPathConfig(FRONTEND_URL, str(Path(__file__).parent / "frontend"), False)]
     )
-    add_extra_js_url(hass, f"{FRONTEND_URL}/haleaf-card.js?v={integration.version}")
     async_register_commands(hass)
     return True
+
+
+async def _async_load_card(hass: HomeAssistant) -> None:
+    """Register the card as a dashboard resource.
+
+    Clients can hold a cached start page, so a script listed only there (extra
+    JS) can be missing. Resources are requested when a dashboard opens.
+    """
+    integration = await async_get_integration(hass, DOMAIN)
+    url = f"{CARD_URL}?v={integration.version}"
+    lovelace = hass.data[LOVELACE_DATA]
+    if lovelace.resource_mode != MODE_STORAGE:
+        add_extra_js_url(hass, url)
+        return
+    async with _CARD_LOCK:  # devices are set up in parallel
+        await lovelace.resources.async_get_info()  # loads the collection
+        ours = _card_resources(hass)
+        if not ours:
+            await lovelace.resources.async_create_item(
+                {"res_type": "module", "url": url}
+            )
+        elif ours[0]["url"] != url:
+            await lovelace.resources.async_update_item(ours[0]["id"], {"url": url})
+
+
+def _card_resources(hass: HomeAssistant) -> list[dict]:
+    """Return the dashboard resources that hold the card."""
+    return [
+        item
+        for item in hass.data[LOVELACE_DATA].resources.async_items()
+        if item["url"].split("?")[0] == CARD_URL
+    ]
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> None:
+    """Remove the card with the last device."""
+    lovelace = hass.data.get(LOVELACE_DATA)
+    if (
+        lovelace is None
+        or lovelace.resource_mode != MODE_STORAGE
+        or hass.config_entries.async_entries(DOMAIN)
+    ):
+        return
+    for item in _card_resources(hass):
+        await lovelace.resources.async_delete_item(item["id"])
 
 
 def _follow_nanoleaf_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> None:
@@ -52,6 +99,7 @@ def _follow_nanoleaf_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> Non
 
 async def async_setup_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> bool:
     """Set up one device."""
+    await _async_load_card(hass)
     _follow_nanoleaf_entry(hass, entry)
     client = NanoleafClient(
         async_get_clientsession(hass),

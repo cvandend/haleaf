@@ -72,6 +72,27 @@ async def test_entities(hass, entry):
     assert hass.states.get(LIGHT).attributes["brightness"] == 51
 
 
+async def test_card_resource(hass, entry):
+    resources = hass.data["lovelace"].resources
+
+    def cards():
+        return [i for i in resources.async_items() if "/haleaf-card.js" in i["url"]]
+
+    (card,) = cards()
+    assert card["type"] == "module"
+    url = card["url"]
+
+    # An older version is updated in place, not added twice.
+    await resources.async_update_item(card["id"], {"url": url.split("?")[0] + "?v=0"})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert cards() == [card]
+
+    # Other cards stay when the last device goes.
+    await resources.async_create_item({"res_type": "module", "url": "/local/x.js"})
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert [i["url"] for i in resources.async_items()] == ["/local/x.js"]
+
+
 async def test_pick_scene_turns_on(hass, entry, device):
     device.now = replace(device.now, on=False)
     await entry.runtime_data.async_refresh()
