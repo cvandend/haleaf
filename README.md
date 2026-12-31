@@ -91,7 +91,8 @@ data:
 ## Tests
 
 ```sh
-pip install -r requirements_test.txt
+pip install -r requirements_test.txt \
+  -c https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
 pytest
 ```
 

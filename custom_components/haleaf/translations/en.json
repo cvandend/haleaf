@@ -39,7 +39,11 @@
   },
   "config_subentries": {
     "loop": {
-      "entry_type": "Loop"
+      "entry_type": "Loop",
+      "initiate_flow": {
+        "user": "New loop"
+      },
+      "step": {}
     }
   },
   "entity": {
