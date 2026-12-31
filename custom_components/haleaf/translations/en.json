@@ -17,7 +17,7 @@
       },
       "manual": {
         "title": "Connect to the lights",
-        "description": "To create a token: open the device settings in the Nanoleaf app, tap **Connect to API**, leave the token empty and submit within 30 seconds.",
+        "description": "To create a token: in the Nanoleaf app under Device Settings, turn on **Enable API**, tap **Connect to API** and **Enable**. Leave the token empty and submit within 30 seconds.",
         "data": {
           "host": "IP address",
           "port": "Port",
@@ -28,7 +28,7 @@
     "error": {
       "cannot_connect": "No answer from the lights.",
       "invalid_auth": "Token refused.",
-      "not_pairing": "No token received. Tap Connect to API in the Nanoleaf app and submit within 30 seconds."
+      "not_pairing": "No token received. In the Nanoleaf app, turn on Enable API, tap Connect to API and Enable, then submit within 30 seconds."
     },
     "abort": {
       "already_configured": "Already added.",

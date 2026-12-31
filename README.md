@@ -32,8 +32,9 @@ Setup lists the devices of the core Nanoleaf integration and uses their address 
 ### Get a token
 
 1. Pair the lights over Matter, so they are on the WiFi network and in the Nanoleaf app.
-2. In the Nanoleaf app, open the device settings and tap **Connect to API**. This opens a 30 s window.
-3. Within that window, submit the HALeaf form with the token left empty. HALeaf requests the token.
+2. In the Nanoleaf app, open *Device Settings > Advanced Settings* and turn on **Enable API**.
+3. Tap **Connect to API**, then **Enable**. This opens a 30 s window.
+4. Within that window, submit the HALeaf form with the token left empty. HALeaf requests the token.
 
 To request it by hand, send a POST within the window (opening the address in a browser sends a GET):
 
