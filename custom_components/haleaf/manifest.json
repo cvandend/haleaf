@@ -1,9 +1,6 @@
 {
   "domain": "haleaf",
   "name": "HALeaf",
-  "after_dependencies": [
-    "nanoleaf"
-  ],
   "categories": [
     "lighting.led_strips_controllers"
   ],
@@ -28,5 +25,13 @@
     "custom_components.haleaf"
   ],
   "requirements": [],
-  "version": "0.1.2"
+  "version": "0.2.0",
+  "zeroconf": [
+    {
+      "type": "_nanoleafapi._tcp.local.",
+      "properties": {
+        "md": "nl7*"
+      }
+    }
+  ]
 }

@@ -1,28 +1,19 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
-      "user": {
-        "title": "Add lights",
-        "description": "Address and token are taken from the Nanoleaf integration.",
-        "data": {
-          "device": "Device"
-        }
-      },
-      "added": {
-        "title": "Already added",
-        "description": "All devices of the Nanoleaf integration are in HALeaf: {devices}.",
-        "menu_options": {
-          "manual": "Add another device by address and token"
-        }
-      },
       "manual": {
         "title": "Connect to the lights",
-        "description": "To create a token: in the Nanoleaf app under Device Settings, turn on **Enable API**, tap **Connect to API** and **Enable**. Leave the token empty and submit within 30 seconds.",
+        "description": "In the Nanoleaf app under Device Settings, turn on **Enable API**, tap **Connect to API** and **Enable**. Leave the token empty and submit within 30 seconds: HALeaf requests its own token.",
         "data": {
           "host": "IP address",
           "port": "Port",
           "token": "Token"
         }
+      },
+      "pair": {
+        "title": "Pair {name}",
+        "description": "In the Nanoleaf app under Device Settings, turn on **Enable API**, tap **Connect to API** and **Enable**. Then submit within 30 seconds.\n\nAddress: {host}"
       }
     },
     "error": {
@@ -85,13 +76,9 @@
     },
     "unknown_scene": {
       "message": "Scene {scene} is not on the lights."
-    }
-  },
-  "selector": {
-    "device": {
-      "options": {
-        "manual": "Enter address and token"
-      }
+    },
+    "no_token": {
+      "message": "No token yet. Pair the lights again."
     }
   }
 }

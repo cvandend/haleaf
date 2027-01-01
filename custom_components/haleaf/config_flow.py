@@ -10,31 +10,20 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
-    ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
 )
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
-    SelectOptionDict,
-    SelectSelector,
-    SelectSelectorConfig,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .api import NanoleafAuthError, NanoleafClient, NanoleafError
-from .const import (
-    CONF_NANOLEAF_ENTRY,
-    DEFAULT_PORT,
-    DOMAIN,
-    NANOLEAF_DOMAIN,
-)
-
-CONF_DEVICE = "device"
-MANUAL = "manual"
+from .const import CONF_EUI64, DEFAULT_PORT, DOMAIN
 
 
 def _manual_schema(data: Mapping[str, Any]) -> vol.Schema:
@@ -54,83 +43,64 @@ def _manual_schema(data: Mapping[str, Any]) -> vol.Schema:
 class HALeafConfigFlow(ConfigFlow, domain=DOMAIN):
     """Adds a device."""
 
-    VERSION = 1
+    VERSION = 2
 
-    def _candidates(self) -> dict[str, ConfigEntry]:
-        """Return devices of the Nanoleaf integration that are not added yet."""
-        used = {
-            entry.data.get(CONF_NANOLEAF_ENTRY)
-            for entry in self._async_current_entries(include_ignore=False)
-        }
-        return {
-            entry.entry_id: entry
-            for entry in self.hass.config_entries.async_entries(NANOLEAF_DOMAIN)
-            if entry.entry_id not in used
-            and entry.data.get(CONF_HOST)
-            and entry.data.get(CONF_TOKEN)
-        }
-
-    def _added(self) -> list[str]:
-        """Return the devices that came from the Nanoleaf integration."""
-        return [
-            entry.title
-            for entry in self._async_current_entries(include_ignore=False)
-            if entry.data.get(CONF_NANOLEAF_ENTRY)
-        ]
+    def __init__(self) -> None:
+        """Initialize the flow."""
+        self._found: dict[str, Any] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Pick a device of the Nanoleaf integration."""
-        candidates = self._candidates()
-        if not candidates:
-            if self._added():
-                return await self.async_step_added()
-            return await self.async_step_manual()
-        errors: dict[str, str] = {}
-        if user_input:
-            if user_input[CONF_DEVICE] == MANUAL:
-                return await self.async_step_manual()
-            if source := candidates.get(user_input[CONF_DEVICE]):
-                data = {
-                    CONF_HOST: source.data[CONF_HOST],
-                    CONF_PORT: DEFAULT_PORT,
-                    CONF_TOKEN: source.data[CONF_TOKEN],
-                    CONF_NANOLEAF_ENTRY: source.entry_id,
-                }
-                if result := await self._finish(data, errors):
-                    return result
-        options = [
-            SelectOptionDict(
-                value=key, label=f"{entry.title} ({entry.data[CONF_HOST]})"
-            )
-            for key, entry in candidates.items()
-        ]
-        options.append(SelectOptionDict(value=MANUAL, label=MANUAL))
-        return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_DEVICE, default=next(iter(candidates))): (
-                        SelectSelector(
-                            SelectSelectorConfig(
-                                options=options, translation_key="device"
-                            )
-                        )
-                    )
-                }
-            ),
-            errors=errors,
-        )
+        """Start a setup by hand."""
+        return await self.async_step_manual()
 
-    async def async_step_added(
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle a device found on the network."""
+        host = discovery_info.host
+        eui64 = discovery_info.properties.get("eui64") or discovery_info.name
+        await self.async_set_unique_id(eui64)
+        self._abort_if_unique_id_configured()
+        for entry in self._async_current_entries(include_ignore=False):
+            known = entry.data.get(CONF_EUI64)
+            if known != eui64 and (known or entry.data[CONF_HOST] != host):
+                continue
+            moved = entry.data[CONF_HOST] != host
+            self.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_HOST: host, CONF_EUI64: eui64}
+            )
+            if moved:
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="already_configured")
+
+        self._found = {
+            CONF_HOST: host,
+            CONF_PORT: discovery_info.port or DEFAULT_PORT,
+            CONF_EUI64: eui64,
+        }
+        name = discovery_info.name.removesuffix(f".{discovery_info.type}")
+        self.context["title_placeholders"] = {"name": name}
+        return await self.async_step_pair()
+
+    async def async_step_pair(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Say that nothing is left to take over from the Nanoleaf integration."""
-        return self.async_show_menu(
-            step_id="added",
-            menu_options=["manual"],
-            description_placeholders={"devices": ", ".join(self._added())},
+        """Request a token from the device that was found."""
+        errors: dict[str, str] = {}
+        if user_input is not None and (
+            result := await self._finish(dict(self._found), errors)
+        ):
+            return result
+        return self.async_show_form(
+            step_id="pair",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "name": self.context["title_placeholders"]["name"],
+                "host": self._found[CONF_HOST],
+            },
+            errors=errors,
         )
 
     async def async_step_manual(
@@ -194,6 +164,6 @@ class HALeafConfigFlow(ConfigFlow, domain=DOMAIN):
                 if self.source == SOURCE_REAUTH
                 else self._get_reconfigure_entry()
             )
-            return self.async_update_reload_and_abort(entry, data=data)
+            return self.async_update_reload_and_abort(entry, data_updates=data)
         self._abort_if_unique_id_configured()
         return self.async_create_entry(title=info.get("name") or "Nanoleaf", data=data)

@@ -3,12 +3,14 @@
 import asyncio
 from dataclasses import replace
 from datetime import timedelta
+from ipaddress import ip_address
 from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import State as HAState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -16,7 +18,13 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache,
 )
 
-from custom_components.haleaf.api import RANDOM_PLUGIN, NanoleafError, Scene, variants
+from custom_components.haleaf.api import (
+    RANDOM_PLUGIN,
+    NanoleafAuthError,
+    NanoleafError,
+    Scene,
+    variants,
+)
 
 SCENE = "select.strings_scenes_scene"
 LOOP = "select.strings_scenes_loop"
@@ -307,39 +315,87 @@ async def test_loop_resumes_after_restart(hass, device, freezer):
     assert await hass.config_entries.async_unload(config.entry_id)
 
 
-async def test_flow_takes_over_nanoleaf_entry(hass, device):
-    source = MockConfigEntry(
-        domain="nanoleaf", title="Strings", data={"host": "1.2.3.4", "token": "abc"}
+def found(host="1.2.3.4"):
+    return ZeroconfServiceInfo(
+        ip_address=ip_address(host),
+        ip_addresses=[ip_address(host)],
+        port=16021,
+        hostname="strings.local.",
+        type="_nanoleafapi._tcp.local.",
+        name="Strings._nanoleafapi._tcp.local.",
+        properties={"md": "NL71K2", "eui64": "E1"},
     )
-    source.add_to_hass(hass)
-    flow = await hass.config_entries.flow.async_init(
-        "haleaf", context={"source": "user"}
+
+
+async def discover(hass, **kwargs):
+    return await hass.config_entries.flow.async_init(
+        "haleaf", context={"source": "zeroconf"}, data=found(**kwargs)
     )
-    assert flow["step_id"] == "user"
-    done = await hass.config_entries.flow.async_configure(
-        flow["flow_id"], {"device": source.entry_id}
-    )
+
+
+async def test_flow_discovery_pairs_and_follows_address(hass, device):
+    flow = await discover(hass)
+    assert (flow["type"], flow["step_id"]) == ("form", "pair")
+    with patch.object(device, "pair", side_effect=NanoleafAuthError("closed")):
+        flow = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    assert flow["errors"] == {"base": "not_pairing"}
+    done = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
     assert done["type"] == "create_entry"
-    assert done["data"]["token"] == "abc"
+    assert done["data"]["token"] == "paired"
     await hass.async_block_till_done()
     entry = done["result"]
-    hass.config_entries.async_update_entry(
-        source, data={"host": "1.2.3.5", "token": "new"}
-    )
-    await hass.config_entries.async_reload(entry.entry_id)
-    assert (entry.data["host"], entry.data["token"]) == ("1.2.3.5", "new")
+
+    moved = await discover(hass, host="1.2.3.5")
+    assert moved["reason"] == "already_configured"
+    await hass.async_block_till_done()
+    assert (entry.data["host"], entry.data["token"]) == ("1.2.3.5", "paired")
     assert entry.state is ConfigEntryState.LOADED
 
-    # Nothing left to add: say so instead of asking for an address and token.
+
+async def test_discovery_of_manual_entry(hass, entry):
+    assert (await discover(hass))["reason"] == "already_configured"
+    assert entry.data["eui64"] == "E1"
+    assert (await discover(hass, host="1.2.3.9"))["reason"] == "already_configured"
+    await hass.async_block_till_done()
+    assert entry.data["host"] == "1.2.3.9"
+
+
+async def test_nanoleaf_credentials_are_not_used(hass, device):
+    MockConfigEntry(
+        domain="nanoleaf", entry_id="n", data={"host": "1.2.3.4", "token": "abc"}
+    ).add_to_hass(hass)
     flow = await hass.config_entries.flow.async_init(
         "haleaf", context={"source": "user"}
     )
-    assert (flow["type"], flow["step_id"]) == ("menu", "added")
-    assert flow["description_placeholders"] == {"devices": "Strings"}
-    flow = await hass.config_entries.flow.async_configure(
-        flow["flow_id"], {"next_step_id": "manual"}
-    )
     assert flow["step_id"] == "manual"
+    hass.config_entries.flow.async_abort(flow["flow_id"])
+
+    # Version 1 copied the token: it is dropped, and HALeaf asks to pair.
+    old = MockConfigEntry(
+        domain="haleaf",
+        unique_id="S1",
+        version=1,
+        data={
+            "host": "1.2.3.4",
+            "port": 16021,
+            "token": "abc",
+            "nanoleaf_entry_id": "n",
+        },
+    )
+    old.add_to_hass(hass)
+    await hass.config_entries.async_setup(old.entry_id)
+    await hass.async_block_till_done()
+    assert old.data == {"host": "1.2.3.4", "port": 16021}
+    assert old.state is ConfigEntryState.SETUP_ERROR
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["context"]["source"] == "reauth"
+    done = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"host": "1.2.3.4", "port": 16021}
+    )
+    assert done["reason"] == "reauth_successful"
+    await hass.async_block_till_done()
+    assert old.data["token"] == "paired"
+    assert old.state is ConfigEntryState.LOADED
 
 
 async def test_flow_manual_pairs_without_token(hass, device):

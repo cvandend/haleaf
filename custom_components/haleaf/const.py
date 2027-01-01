@@ -3,9 +3,8 @@
 from datetime import timedelta
 
 DOMAIN = "haleaf"
-NANOLEAF_DOMAIN = "nanoleaf"
 
-CONF_NANOLEAF_ENTRY = "nanoleaf_entry_id"
+CONF_EUI64 = "eui64"
 CONF_SCENES = "scenes"
 CONF_SECONDS = "seconds"
 CONF_SHUFFLE = "shuffle"

@@ -17,7 +17,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .api import NanoleafAuthError, NanoleafClient, NanoleafError
-from .const import CONF_NANOLEAF_ENTRY, DEFAULT_PORT, DOMAIN, FRONTEND_URL
+from .const import DEFAULT_PORT, DOMAIN, FRONTEND_URL
 from .coordinator import HALeafConfigEntry, HALeafCoordinator
 from .websocket import async_register_commands
 
@@ -81,26 +81,25 @@ async def async_remove_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> N
         await lovelace.resources.async_delete_item(item["id"])
 
 
-def _follow_nanoleaf_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> None:
-    """Take over a new address or token from the Nanoleaf integration."""
-    source = hass.config_entries.async_get_entry(
-        entry.data.get(CONF_NANOLEAF_ENTRY, "")
-    )
-    if source and source.data.get(CONF_HOST) and source.data.get(CONF_TOKEN):
-        hass.config_entries.async_update_entry(
-            entry,
-            data={
-                **entry.data,
-                CONF_HOST: source.data[CONF_HOST],
-                CONF_TOKEN: source.data[CONF_TOKEN],
-            },
-        )
+async def async_migrate_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> bool:
+    """Drop tokens that version 1 copied from the Nanoleaf integration."""
+    if entry.version > 2:
+        return False
+    if entry.version == 1:
+        data = dict(entry.data)
+        if data.pop("nanoleaf_entry_id", None):
+            data.pop(CONF_TOKEN, None)
+        hass.config_entries.async_update_entry(entry, data=data, version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HALeafConfigEntry) -> bool:
     """Set up one device."""
     await _async_load_card(hass)
-    _follow_nanoleaf_entry(hass, entry)
+    if not entry.data.get(CONF_TOKEN):
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="no_token"
+        )
     client = NanoleafClient(
         async_get_clientsession(hass),
         entry.data[CONF_HOST],

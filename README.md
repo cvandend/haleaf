@@ -27,16 +27,20 @@ Without the button: add `https://github.com/cvandend/haleaf` as a custom reposit
 
 Or *Settings > Devices & services > Add integration > HALeaf*.
 
-Setup lists the devices of the core Nanoleaf integration and uses their address and token. If either changes there, HALeaf follows on the next reload. Or select *Enter address and token*: IP address, port (default 16021), token.
+Lights on the same network are discovered (zeroconf, `_nanoleafapi._tcp`). If not, add them by IP address and port (default 16021).
 
-### Get a token
+### Pairing
+
+HALeaf uses its own token. It does not read the credentials of other integrations.
 
 1. Pair the lights over Matter, so they are on the WiFi network and in the Nanoleaf app.
 2. In the Nanoleaf app, open *Device Settings > Advanced Settings* and turn on **Enable API**.
 3. Tap **Connect to API**, then **Enable**. This opens a 30 s window.
-4. Within that window, submit the HALeaf form with the token left empty. HALeaf requests the token.
+4. Within that window, submit the HALeaf form. In the manual form, leave the token empty.
 
-To request it by hand, send a POST within the window (opening the address in a browser sends a GET):
+If the address of discovered lights changes, HALeaf follows.
+
+To request a token by hand, send a POST within the window (opening the address in a browser sends a GET):
 
 ```sh
 curl -X POST http://<ip>:16021/api/v1/new
