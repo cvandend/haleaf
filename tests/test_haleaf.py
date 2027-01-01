@@ -1,5 +1,6 @@
 """Setup, scenes and loops."""
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
@@ -7,7 +8,7 @@ from unittest.mock import patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import State as HAState
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -15,7 +16,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache,
 )
 
-from custom_components.haleaf.api import RANDOM_PLUGIN, Scene, variants
+from custom_components.haleaf.api import RANDOM_PLUGIN, NanoleafError, Scene, variants
 
 SCENE = "select.strings_scenes_scene"
 LOOP = "select.strings_scenes_loop"
@@ -149,6 +150,53 @@ async def test_loop_stops_when_scene_is_picked(
     assert hass.states.get(LOOP).state == "off"
     await forward(hass, freezer, 120)
     assert hass.states.get(SCENE).state == "A"
+
+
+async def test_loop_survives_poll_during_scene_change(
+    hass, entry, device, hass_ws_client
+):
+    await add_loop(hass, hass_ws_client)
+    await pick(hass, LOOP, "Mix")
+    coordinator = entry.runtime_data
+    reading, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow_state():
+        state = device.now
+        reading.set()
+        await answer.wait()
+        return state
+
+    with patch.object(device, "state", slow_state):
+        poll = asyncio.create_task(coordinator.async_refresh())
+        await reading.wait()
+        change = asyncio.create_task(coordinator.async_next())
+        await asyncio.sleep(0)
+        answer.set()
+        await asyncio.gather(poll, change)
+    await hass.async_block_till_done()
+    assert hass.states.get(LOOP).state == "Mix"
+    assert hass.states.get(SCENE).state == "C"
+
+
+@pytest.mark.parametrize("applied", [True, False])
+async def test_loop_survives_lost_answer(hass, entry, device, hass_ws_client, applied):
+    await add_loop(hass, hass_ws_client)
+    await pick(hass, LOOP, "Mix")
+    coordinator = entry.runtime_data
+    select = device.select
+
+    async def lost(name):
+        if applied:
+            await select(name)
+        raise NanoleafError("TimeoutError")
+
+    with patch.object(device, "select", lost), pytest.raises(HomeAssistantError):
+        await coordinator.async_next()
+    for _ in range(2):
+        await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(LOOP).state == "Mix"
+    assert hass.states.get(SCENE).state == ("C" if applied else "B")
 
 
 async def test_loop_waits_while_off_and_survives_outage(

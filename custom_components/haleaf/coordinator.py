@@ -67,6 +67,11 @@ class Step:
             return cls(data["name"])
         return cls(data["name"], data["key"], Scene.from_dict(data["scene"]))
 
+    @property
+    def selected(self) -> str:
+        """Return the name the device reports: none for a scene not stored on it."""
+        return "" if self.scene else self.name
+
     def as_dict(self) -> dict[str, Any]:
         """Return the step in the form the loop stores."""
         if self.scene is None:
@@ -115,6 +120,8 @@ class HALeafCoordinator(DataUpdateCoordinator[State]):
         self._scenes_read = 0.0
         self._queue: list[Step] = []
         self._step: Step | None = None
+        # Sent without an answer: the device may have applied it or not.
+        self._unconfirmed: Step | None = None
         self._cancel_timer: CALLBACK_TYPE | None = None
         # One request at a time, so a poll never overwrites a newer command.
         self._lock = asyncio.Lock()
@@ -154,16 +161,22 @@ class HALeafCoordinator(DataUpdateCoordinator[State]):
         """Stop the loop when another scene was picked outside HALeaf."""
         if not self.loop_id or not self._step or not state.on:
             return state
-        # The device gives no name for a scene that is not stored on it.
-        selected = "" if self._step.scene else self._step.name
-        if state.color_mode == "effect" and state.selected == selected:
+        unconfirmed, self._unconfirmed = self._unconfirmed, None
+        if self._shows(state, self._step):
+            return state
+        if unconfirmed and self._shows(state, unconfirmed):
+            self._step = unconfirmed
             return state
         if self.last_update_success and self.data and self.data.on:
             self._clear_loop()
             return state
         # Back from a power cut or from off: carry on where the loop was.
         await self._send(self._step)
-        return replace(state, selected=selected, color_mode="effect")
+        return replace(state, selected=self._step.selected, color_mode="effect")
+
+    @staticmethod
+    def _shows(state: State, step: Step) -> bool:
+        return state.color_mode == "effect" and state.selected == step.selected
 
     @property
     def scene(self) -> str | None:
@@ -199,16 +212,24 @@ class HALeafCoordinator(DataUpdateCoordinator[State]):
         await send_scene(self.client.display, step.scene, self._plugins)
         self._preview = step.name
 
-    async def _play(self, step: Step) -> None:
+    async def _play(self, step: Step, loop_id: str | None = None) -> None:
         async with self._command():
+            if loop_id != self.loop_id:
+                return  # the loop was stopped or changed while waiting
+            if loop_id:
+                self._unconfirmed = step
             await self._send(step)
+            if loop_id:
+                # Not before the lock is held: a poll that is still running
+                # reports the previous scene and would stop the loop.
+                self._step, self._unconfirmed = step, None
             await self._turn_on()
             self.async_set_updated_data(
                 replace(
                     self.data,
                     on=True,
                     color_mode="effect",
-                    selected="" if step.scene else step.name,
+                    selected=step.selected,
                 )
             )
 
@@ -395,9 +416,8 @@ class HALeafCoordinator(DataUpdateCoordinator[State]):
                 if self._queue[0] == self._step:
                     self._queue.append(self._queue.pop(0))
         step = self._queue.pop(0)
-        previous, self._step = self._step, step
-        if step != previous or step.name != self.scene:
-            await self._play(step)
+        if step != self._step or step.name != self.scene:
+            await self._play(step, loop.id)
         else:
             self.async_update_listeners()
 
@@ -431,6 +451,7 @@ class HALeafCoordinator(DataUpdateCoordinator[State]):
         self.loop_id = None
         self.next_change = None
         self._step = None
+        self._unconfirmed = None
         self._queue = []
 
     async def async_shutdown(self) -> None:
